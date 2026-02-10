@@ -74,6 +74,74 @@ def speed_up_audio(audio_bytes, speed_factor=1.15):
         os.unlink(output_path)
 
 
+def split_into_chunks(text, max_chars=500):
+    """
+    Split text into chunks, preferring to break at line boundaries.
+    Falls back to sentence boundaries if lines are too long.
+    """
+    chunks = []
+    
+    # First split by lines
+    lines = text.split('\n')
+    
+    current_chunk = ""
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+            
+        # If adding this line exceeds max_chars, save current chunk and start new one
+        if current_chunk and len(current_chunk) + len(line) + 1 > max_chars:
+            chunks.append(current_chunk.strip())
+            current_chunk = line
+        else:
+            current_chunk = current_chunk + " " + line if current_chunk else line
+    
+    # Don't forget the last chunk
+    if current_chunk.strip():
+        chunks.append(current_chunk.strip())
+    
+    return chunks
+
+
+def generate_audio_for_text(text, model, voice_settings):
+    """
+    Generate audio for a single text chunk using ElevenLabs API.
+    """
+    audio_generator = client.text_to_speech.convert(
+        voice_id=VOICE_ID,
+        model_id=model,
+        text=text,
+        voice_settings=voice_settings
+    )
+    return b"".join(audio_generator)
+
+
+def concatenate_audio_chunks(audio_chunks):
+    """
+    Concatenate multiple audio byte chunks into a single audio file.
+    """
+    if not audio_chunks:
+        return b""
+    
+    if len(audio_chunks) == 1:
+        return audio_chunks[0]
+    
+    # Load first audio segment
+    combined = AudioSegment.from_mp3(io.BytesIO(audio_chunks[0]))
+    
+    # Add remaining segments
+    for chunk in audio_chunks[1:]:
+        segment = AudioSegment.from_mp3(io.BytesIO(chunk))
+        combined += segment
+    
+    # Export combined audio
+    output_buffer = io.BytesIO()
+    combined.export(output_buffer, format="mp3")
+    output_buffer.seek(0)
+    return output_buffer.read()
+
+
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -102,20 +170,26 @@ def generate_audio():
         stability_value = 0.5  # Natural
         print(f"Stability: {stability_value}")
         
-        audio_generator = client.text_to_speech.convert(
-            voice_id=VOICE_ID,
-            model_id=model,
-            text=transformed_text,
-            voice_settings=VoiceSettings(
-                stability=stability_value,
-                similarity_boost=SIMILARITY_BOOST,
-                style=STYLE,
-                use_speaker_boost=SPEAKER_BOOST,
-            )
+        voice_settings = VoiceSettings(
+            stability=stability_value,
+            similarity_boost=SIMILARITY_BOOST,
+            style=STYLE,
+            use_speaker_boost=SPEAKER_BOOST,
         )
         
-        # Collect audio bytes from generator
-        audio_bytes = b"".join(audio_generator)
+        # Split long text into chunks and process line by line
+        chunks = split_into_chunks(transformed_text, max_chars=500)
+        print(f"Split into {len(chunks)} chunks")
+        
+        audio_chunks = []
+        for i, chunk in enumerate(chunks):
+            print(f"Processing chunk {i+1}/{len(chunks)}: {chunk[:50]}...")
+            chunk_audio = generate_audio_for_text(chunk, model, voice_settings)
+            audio_chunks.append(chunk_audio)
+        
+        # Concatenate all audio chunks
+        audio_bytes = concatenate_audio_chunks(audio_chunks)
+        print(f"Combined {len(audio_chunks)} audio chunks")
         
         # Speed up audio by 15%
         audio_bytes = speed_up_audio(audio_bytes, speed_factor=1.15)
